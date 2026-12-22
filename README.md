@@ -17,7 +17,8 @@ The whole program is a single C# file.
 - **Full-screen slideshow**: a new painting every 2 minutes with the same transitions; drag or use the arrow keys, click to hide or show the caption and the save button, `Esc` to close.
 - **Save** any painting to `Pictures\DailyArt`.
 - **Optional autostart** with Windows.
-- **Original resolution** from all three sources, with a smaller copy as a fallback (also for files over 150 MB).
+- **Highest available resolution**: originals from The Met and Wikimedia Commons, up to 1686 px wide from Chicago,
+  with a smaller copy as a fallback (also for files over 150 MB).
 - **Local cache of about 2 GB**: the oldest viewed paintings are removed first.
 - **Three sources**: The Met Open Access API, the Art Institute of Chicago API and Wikimedia Commons (found through Wikidata).
 

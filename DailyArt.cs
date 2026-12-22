@@ -256,12 +256,13 @@ class DailyArt : Window
             using (var s = File.OpenRead(FileOf(a))) {
                 var f = BitmapDecoder.Create(s, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None).Frames[0];
                 w = f.PixelWidth; h = f.PixelHeight;
+                s.Position = 0;
+                var b = new BitmapImage();
+                b.BeginInit(); b.CacheOption = BitmapCacheOption.OnLoad; b.StreamSource = s;
+                if (Math.Max(w, h) > max) { if (w >= h) b.DecodePixelWidth = max; else b.DecodePixelHeight = max; }
+                b.EndInit(); b.Freeze();
+                return b;
             }
-            var b = new BitmapImage();
-            b.BeginInit(); b.CacheOption = BitmapCacheOption.OnLoad; b.UriSource = new Uri(FileOf(a));
-            if (Math.Max(w, h) > max) { if (w >= h) b.DecodePixelWidth = max; else b.DecodePixelHeight = max; }
-            b.EndInit(); b.Freeze();
-            return b;
         } catch { return null; }
     }
 
@@ -370,10 +371,14 @@ class DailyArt : Window
         var file = Path.Combine(Dir, "proxy.txt");
         return File.Exists(file) ? File.ReadAllText(file).Trim() : "";
     }
+    static bool IsAicImage(string url) { return url.Contains("artic.edu/iiif/"); }
     static void Curl(string proxy, string url, string to, int seconds)
     {
-        var args = "-sS -g -L --fail --max-time " + seconds + " --max-filesize " + MaxFile + " --socks5-hostname " + proxy
-            + " -A \"" + Web().Headers["User-Agent"] + "\" -o \"" + to + "\" \"" + url + "\"";
+        // на подпись программы картинки Чикагского музея отвечают 403, представляемся его заголовком
+        var who = IsAicImage(url) ? "-H \"AIC-User-Agent: DailyArt (https://github.com/Eastman1734/dailyart)\""
+            : "-A \"" + Web().Headers["User-Agent"] + "\"";
+        var args = "-sS -g -L --fail --max-time " + seconds + " --max-filesize " + MaxFile
+            + (proxy == "" ? "" : " --socks5-hostname " + proxy) + " " + who + " -o \"" + to + "\" \"" + url + "\"";
         var info = new ProcessStartInfo("curl.exe", args) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true };
         using (var p = Process.Start(info)) {
             var error = p.StandardError.ReadToEnd();
@@ -400,7 +405,7 @@ class DailyArt : Window
         return Task.Run(() => {
             var tmp = to + ".part";
             try {
-                if (proxy != "") Curl(proxy, url, tmp, 600);
+                if (proxy != "" || IsAicImage(url)) Curl(proxy, url, tmp, 600);
                 else {
                     var q = (HttpWebRequest)WebRequest.Create(url);
                     q.UserAgent = Web().Headers["User-Agent"]; q.Timeout = 60000; q.ReadWriteTimeout = 60000;
@@ -417,7 +422,10 @@ class DailyArt : Window
     // сначала оригинал, затем запасные варианты поменьше
     static string[] Urls(Art a)
     {
-        if (a.source == "aic") return new[] { a.url, a.url.Replace("/full/full/", "/full/1686,/"), a.url.Replace("/full/full/", "/full/843,/") };
+        if (a.source == "aic") { // полный размер музей не отдаёт
+            var id = a.url.Substring(0, a.url.IndexOf("/full/"));
+            return new[] { id + "/full/1686,/0/default.jpg", id + "/full/843,/0/default.jpg" };
+        }
         if (a.source == "wiki") return new[] { a.url, a.url + "?width=3840" };
         return string.IsNullOrEmpty(a.alt) ? new[] { a.url } : new[] { a.url, a.alt };
     }
