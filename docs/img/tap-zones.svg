@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 300" width="480" height="300" font-family="Segoe UI, sans-serif" font-size="15" text-anchor="middle">
+  <rect width="480" height="300" rx="18" fill="#20242b"/>
+  <path d="M120 0V264M360 0V264" stroke="#8b93a1" stroke-dasharray="6 6"/>
+  <g fill="#fff">
+    <text x="60" y="138">&#8592; previous</text>
+    <text x="240" y="138">open full screen</text>
+    <text x="420" y="138">next &#8594;</text>
+    <text x="240" y="287" font-size="13">caption bar: drag to move the window</text>
+  </g>
+  <path d="M0 264H480" stroke="#8b93a1"/>
+</svg>

@@ -1,0 +1,6 @@
+# build output
+*.exe
+
+# local settings and logs
+proxy.txt
+log.txt
