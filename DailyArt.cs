@@ -17,7 +17,7 @@ using System.Windows.Threading;
 using Microsoft.Win32;
 
 class Art {
-    public string key, source, query, title, artist, date, url;
+    public string key, source, query, title, artist, date, url, alt;
     public string Caption() { return title + (string.IsNullOrEmpty(artist) ? "" : " — " + artist) + (string.IsNullOrEmpty(date) ? "" : ", " + date); }
 }
 class State { public int cursor, pos; public List<Art> items = new List<Art>(); }
@@ -172,7 +172,9 @@ class Gallery : FrameworkElement
 
 class DailyArt : Window
 {
-    const long Limit = 300L * 1024 * 1024;
+    const long Limit = 2048L * 1024 * 1024;   // весь кеш
+    const long MaxFile = 150L * 1024 * 1024;  // больше этого берём уменьшенную копию
+    const int WidgetPx = 1280, ScreenPx = 3840; // до какого размера уменьшать при показе
     readonly DispatcherTimer slide = new DispatcherTimer { Interval = TimeSpan.FromMinutes(15) };
     readonly HashSet<string> rejected = new HashSet<string>();
     long size;
@@ -213,7 +215,9 @@ class DailyArt : Window
             var s = File.ReadAllText(Path.Combine(Dir, "pos.txt")).Split(';');
             Left = double.Parse(s[0]); Top = double.Parse(s[1]); Width = double.Parse(s[2]); Height = double.Parse(s[3]);
         } catch { WindowStartupLocation = WindowStartupLocation.CenterScreen; }
-        try { st = js.Deserialize<State>(File.ReadAllText(Path.Combine(Dir, "gallery.json"))); } catch { }
+        File.Delete(Path.Combine(Dir, "gallery.json")); // старые уменьшенные копии скачаются заново
+        File.Delete(Path.Combine(Dir, "pool5.json"));
+        try { st = js.Deserialize<State>(File.ReadAllText(Path.Combine(Dir, "gallery2.json"))); } catch { }
 
         var bar = new Border { VerticalAlignment = VerticalAlignment.Bottom, Background = new SolidColorBrush(Color.FromArgb(153, 0, 0, 0)),
             CornerRadius = new CornerRadius(0, 0, 18, 18), Padding = new Thickness(12, 4, 20, 5), Cursor = Cursors.SizeAll, Child = caption };
@@ -244,11 +248,19 @@ class DailyArt : Window
 
     static void Item(ContextMenu m, string text, Action a) { var i = new MenuItem { Header = text }; i.Click += (o, e) => a(); m.Items.Add(i); }
     static string FileOf(Art a) { return Path.Combine(Dir, a.key + ".jpg"); }
-    static BitmapImage Load(Art a)
+    // файл хранится оригиналом, а в память декодируется не больше max по длинной стороне
+    static BitmapImage Load(Art a, int max)
     {
         try {
+            int w, h;
+            using (var s = File.OpenRead(FileOf(a))) {
+                var f = BitmapDecoder.Create(s, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None).Frames[0];
+                w = f.PixelWidth; h = f.PixelHeight;
+            }
             var b = new BitmapImage();
-            b.BeginInit(); b.CacheOption = BitmapCacheOption.OnLoad; b.UriSource = new Uri(FileOf(a)); b.EndInit(); b.Freeze();
+            b.BeginInit(); b.CacheOption = BitmapCacheOption.OnLoad; b.UriSource = new Uri(FileOf(a));
+            if (Math.Max(w, h) > max) { if (w >= h) b.DecodePixelWidth = max; else b.DecodePixelHeight = max; }
+            b.EndInit(); b.Freeze();
             return b;
         } catch { return null; }
     }
@@ -257,23 +269,28 @@ class DailyArt : Window
     {
         if (st.items.Count == 0) return;
         st.pos = Math.Max(0, Math.Min(st.pos, st.items.Count - 1));
-        view.Show(Load(st.items[st.pos])); caption.Text = st.items[st.pos].Caption();
+        view.Show(Load(st.items[st.pos], WidgetPx)); caption.Text = st.items[st.pos].Caption();
     }
 
-    void Step(int d)
+    bool turning;
+    async void Step(int d)
     {
-        if (st.items.Count < 2 || view.Busy) return;
+        if (st.items.Count < 2 || view.Busy || turning) return;
+        turning = true;
         slide.Stop(); slide.Start(); // после ручного листания отсчёт 15 минут начинается заново
         st.pos = (st.pos + d + st.items.Count) % st.items.Count;
         var a = st.items[st.pos];
-        view.Go(Load(a), 900, () => caption.Text = a.Caption());
+        var img = await Task.Run(() => Load(a, WidgetPx));
+        view.Go(img, 900, () => caption.Text = a.Caption());
         SaveState();
+        turning = false;
     }
 
+    // полный экран: слайд-шоу, смена каждые 2 минуты
     void Open()
     {
         if (st.items.Count == 0) return;
-        var list = st.items.ToList(); int i = st.pos; double x0 = 0;
+        var cur = st.items[st.pos]; double x0 = 0; bool busy = false, closed = false;
         var g = new Gallery();
         var text = new TextBlock { Foreground = Brushes.White, FontSize = 16, Margin = new Thickness(16), VerticalAlignment = VerticalAlignment.Top,
             HorizontalAlignment = HorizontalAlignment.Center, TextWrapping = TextWrapping.Wrap };
@@ -281,13 +298,20 @@ class DailyArt : Window
             VerticalAlignment = VerticalAlignment.Bottom, HorizontalAlignment = HorizontalAlignment.Center, Focusable = false };
         var root = new Grid(); root.Children.Add(g); root.Children.Add(text); root.Children.Add(save);
         var w = new Window { WindowStyle = WindowStyle.None, WindowState = WindowState.Maximized, Background = Brushes.Black, Content = root };
-        Action<int> go = d => {
-            if (g.Busy) return;
-            i = (i + d + list.Count) % list.Count;
-            var a = list[i];
-            g.Go(Load(a), 900, () => text.Text = a.Caption());
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(2) };
+        Action<int> go = async d => {
+            if (busy || g.Busy || st.items.Count < 2) return;
+            busy = true;
+            timer.Stop(); timer.Start(); // после ручного листания 2 минуты отсчитываются заново
+            var a = st.items[(Math.Max(0, st.items.IndexOf(cur)) + d + st.items.Count) % st.items.Count];
+            var img = await Task.Run(() => Load(a, ScreenPx));
+            busy = false;
+            if (closed) return;
+            cur = a;
+            if (img != null) g.Go(img, 900, () => text.Text = a.Caption());
         };
-        save.Click += (o, e) => Save(list[i]);
+        timer.Tick += (o, e) => go(1);
+        save.Click += (o, e) => Save(cur);
         g.MouseLeftButtonDown += (o, e) => x0 = e.GetPosition(w).X;
         g.MouseLeftButtonUp += (o, e) => {
             double dx = e.GetPosition(w).X - x0;
@@ -295,7 +319,8 @@ class DailyArt : Window
             else text.Visibility = save.Visibility = text.Visibility == Visibility.Visible ? Visibility.Hidden : Visibility.Visible;
         };
         w.KeyDown += (o, e) => { if (e.Key == Key.Escape) w.Close(); else if (e.Key == Key.Right) go(1); else if (e.Key == Key.Left) go(-1); };
-        w.Loaded += (o, e) => { g.Show(Load(list[i])); text.Text = list[i].Caption(); };
+        w.Loaded += (o, e) => { g.Show(Load(cur, ScreenPx)); text.Text = cur.Caption(); timer.Start(); };
+        w.Closed += (o, e) => { closed = true; timer.Stop(); g.Show(null); };
         w.Show();
     }
 
@@ -305,8 +330,17 @@ class DailyArt : Window
         try {
             var to = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "DailyArt");
             Directory.CreateDirectory(to);
-            File.Copy(FileOf(a), Path.Combine(to, a.key + ".jpg"), true);
+            File.Copy(FileOf(a), Path.Combine(to, a.key + Ext(FileOf(a))), true);
         } catch (Exception ex) { MessageBox.Show(ex.Message); }
+    }
+    // оригинал может быть не только JPEG: расширение берём по первым байтам
+    static string Ext(string file)
+    {
+        var h = new byte[2];
+        using (var s = File.OpenRead(file)) s.Read(h, 0, 2);
+        if (h[0] == 0x89 && h[1] == 0x50) return ".png";
+        if (h[0] == h[1] && (h[0] == 0x49 || h[0] == 0x4D)) return ".tif";
+        return ".jpg";
     }
 
     void Autostart()
@@ -331,36 +365,89 @@ class DailyArt : Window
     }
 
     // если есть proxy.txt (адрес:порт SOCKS5), качаем через curl.exe из Windows
-    static async Task<byte[]> Get(string url)
+    static string Proxy()
     {
         var file = Path.Combine(Dir, "proxy.txt");
-        var proxy = File.Exists(file) ? File.ReadAllText(file).Trim() : "";
+        return File.Exists(file) ? File.ReadAllText(file).Trim() : "";
+    }
+    static void Curl(string proxy, string url, string to, int seconds)
+    {
+        var args = "-sS -g -L --fail --max-time " + seconds + " --max-filesize " + MaxFile + " --socks5-hostname " + proxy
+            + " -A \"" + Web().Headers["User-Agent"] + "\" -o \"" + to + "\" \"" + url + "\"";
+        var info = new ProcessStartInfo("curl.exe", args) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true };
+        using (var p = Process.Start(info)) {
+            var error = p.StandardError.ReadToEnd();
+            p.WaitForExit();
+            if (p.ExitCode != 0) throw new WebException(error.Trim());
+        }
+    }
+
+    static async Task<byte[]> Get(string url)
+    {
+        var proxy = Proxy();
         if (proxy == "") return await Web().DownloadDataTaskAsync(url);
         return await Task.Run(() => {
             var tmp = Path.GetTempFileName();
+            try { Curl(proxy, url, tmp, 60); return File.ReadAllBytes(tmp); }
+            finally { File.Delete(tmp); }
+        });
+    }
+
+    // картинки пишем сразу на диск: оригиналы бывают большими
+    static Task Download(string url, string to)
+    {
+        var proxy = Proxy();
+        return Task.Run(() => {
+            var tmp = to + ".part";
             try {
-                var args = "-sS -g -L --fail --max-time 60 --socks5-hostname " + proxy
-                    + " -A \"" + Web().Headers["User-Agent"] + "\" -o \"" + tmp + "\" \"" + url + "\"";
-                var info = new ProcessStartInfo("curl.exe", args) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true };
-                using (var p = Process.Start(info)) {
-                    var error = p.StandardError.ReadToEnd();
-                    p.WaitForExit();
-                    if (p.ExitCode != 0) throw new WebException(error.Trim());
+                if (proxy != "") Curl(proxy, url, tmp, 600);
+                else {
+                    var q = (HttpWebRequest)WebRequest.Create(url);
+                    q.UserAgent = Web().Headers["User-Agent"]; q.Timeout = 60000; q.ReadWriteTimeout = 60000;
+                    using (var r = q.GetResponse()) {
+                        if (r.ContentLength > MaxFile) throw new IOException("слишком большой файл");
+                        using (var from = r.GetResponseStream()) using (var f = File.Create(tmp)) from.CopyTo(f);
+                    }
                 }
-                return File.ReadAllBytes(tmp);
+                File.Delete(to); File.Move(tmp, to);
             } finally { File.Delete(tmp); }
         });
+    }
+
+    // сначала оригинал, затем запасные варианты поменьше
+    static string[] Urls(Art a)
+    {
+        if (a.source == "aic") return new[] { a.url, a.url.Replace("/full/full/", "/full/1686,/"), a.url.Replace("/full/full/", "/full/843,/") };
+        if (a.source == "wiki") return new[] { a.url, a.url + "?width=3840" };
+        return string.IsNullOrEmpty(a.alt) ? new[] { a.url } : new[] { a.url, a.alt };
+    }
+
+    // false: файл скачался, но это не читаемая картинка
+    static async Task<bool> Fetch(Art a)
+    {
+        Exception error = null;
+        foreach (var url in Urls(a)) {
+            try {
+                await Download(url, FileOf(a));
+                if (await Task.Run(() => Load(a, WidgetPx) != null)) return true;
+                error = null;
+            } catch (Exception ex) { error = ex; Log(a.key + ": " + url + ": " + ex.Message); }
+            File.Delete(FileOf(a));
+            await Task.Delay(1000);
+        }
+        if (error != null) throw error;
+        return false;
     }
 
     async Task<Dictionary<string, object>> Json(string url) { return js.Deserialize<Dictionary<string, object>>(Encoding.UTF8.GetString(await Get(url))); }
     static string Val(Dictionary<string, object> o, string k) { return o.ContainsKey(k) ? Str((Dictionary<string, object>)o[k], "value") : ""; }
     static string Str(Dictionary<string, object> o, string k) { object v; return o.TryGetValue(k, out v) && v != null ? v.ToString() : ""; }
     static bool Has(string text, string part) { return text.IndexOf(part, StringComparison.OrdinalIgnoreCase) >= 0; }
-    void SaveState() { File.WriteAllText(Path.Combine(Dir, "gallery.json"), js.Serialize(st)); }
+    void SaveState() { File.WriteAllText(Path.Combine(Dir, "gallery2.json"), js.Serialize(st)); }
 
     async Task<List<Art>> Pool()
     {
-        var file = Path.Combine(Dir, "pool5.json");
+        var file = Path.Combine(Dir, "pool6.json");
         try { if ((DateTime.Now - File.GetLastWriteTime(file)).TotalDays < 30) return js.Deserialize<List<Art>>(File.ReadAllText(file)); } catch { }
         var pool = new Dictionary<string, Art>();
         foreach (var artist in Artists) {
@@ -379,7 +466,7 @@ class DailyArt : Window
                     var id = Str(o, "image_id");
                     if (id != "" && Str(o, "artwork_type_title") == "Painting" && Has(Str(o, "artist_title"), surname))
                         pool["aic-" + id] = new Art { key = "aic-" + id, source = "aic", title = Str(o, "title"), artist = Str(o, "artist_title"),
-                            date = Str(o, "date_display"), url = "https://www.artic.edu/iiif/2/" + id + "/full/843,/0/default.jpg" };
+                            date = Str(o, "date_display"), url = "https://www.artic.edu/iiif/2/" + id + "/full/full/0/default.jpg" };
                 }
             } catch (Exception ex) { Log("aic " + artist + ": " + ex.Message); }
         }
@@ -396,7 +483,7 @@ class DailyArt : Window
                     var d = Val(o, "d");
                     pool[key] = new Art { key = key, source = "wiki", title = Val(o, "itemLabel"), artist = artist,
                         date = d.Length > 4 && char.IsDigit(d[0]) ? d.Substring(0, 4) : "",
-                        url = Val(o, "img").Replace("http://", "https://") + "?width=960" };
+                        url = Val(o, "img").Replace("http://", "https://") };
                 }
             } catch (Exception ex) { Log("wiki " + artist + ": " + ex.Message); }
         }
@@ -425,6 +512,7 @@ class DailyArt : Window
             st.items.RemoveAll(a => !File.Exists(FileOf(a)));
             st.pos = Math.Max(0, st.items.IndexOf(current));
             var keep = new HashSet<string>(st.items.Select(a => a.key + ".jpg"), StringComparer.OrdinalIgnoreCase);
+            foreach (var f in Directory.GetFiles(Dir, "*.part")) File.Delete(f);
             foreach (var f in Directory.GetFiles(Dir, "*.jpg")) if (!keep.Contains(Path.GetFileName(f))) File.Delete(f);
             size = st.items.Sum(a => new FileInfo(FileOf(a)).Length);
             Trim();
@@ -438,17 +526,18 @@ class DailyArt : Window
                     if (a.source == "met") {
                         var o = await Json(Met + "v1/objects/" + a.key.Substring(4));
                         a.title = Str(o, "title"); a.artist = Str(o, "artistDisplayName"); a.date = Str(o, "objectDate");
-                        a.url = Str(o, "primaryImageSmall") != "" ? Str(o, "primaryImageSmall") : Str(o, "primaryImage");
+                        a.alt = Str(o, "primaryImageSmall");
+                        a.url = Str(o, "primaryImage") != "" ? Str(o, "primaryImage") : a.alt;
                         if (a.url == "" || Str(o, "isPublicDomain") != "True" || !Has(a.artist, a.query)
                             || !Has(Str(o, "classification") + " " + Str(o, "objectName"), "paint")) { rejected.Add(a.key); continue; }
                     }
-                    File.WriteAllBytes(FileOf(a), await Get(a.url));
-                    if (Load(a) == null) { File.Delete(FileOf(a)); rejected.Add(a.key); continue; }
+                    if (!await Fetch(a)) { rejected.Add(a.key); continue; }
                     fails[a.source] = 0; size += new FileInfo(FileOf(a)).Length;
                     st.items.Add(a); Trim(); SaveState();
                     if (st.items.Count == 1) Refresh();
-                } catch (WebException ex) {
-                    var r = ex.Response as HttpWebResponse;
+                } catch (Exception ex) {
+                    var web = ex as WebException;
+                    var r = web == null ? null : web.Response as HttpWebResponse;
                     Log(a.key + ": " + ex.Message);
                     if (r == null ? !ex.Message.Contains("404") : r.StatusCode != HttpStatusCode.NotFound) fails[a.source]++;
                 }

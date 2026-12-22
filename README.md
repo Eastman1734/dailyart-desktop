@@ -14,10 +14,11 @@ The whole program is a single C# file.
 - **Frameless, resizable widget** with rounded corners and a caption (title, artist, date). It remembers its position and size.
 - **A new painting every 15 minutes**, or flip through them by clicking or with the mouse wheel.
 - **Tile-flip transitions**, a random one each time.
-- **Full-screen viewer**: drag or use the arrow keys, click to hide or show the caption and the save button, `Esc` to close.
+- **Full-screen slideshow**: a new painting every 2 minutes with the same transitions; drag or use the arrow keys, click to hide or show the caption and the save button, `Esc` to close.
 - **Save** any painting to `Pictures\DailyArt`.
 - **Optional autostart** with Windows.
-- **Local cache of about 300 MB**: the oldest viewed paintings are removed first.
+- **Original resolution** from all three sources, with a smaller copy as a fallback (also for files over 150 MB).
+- **Local cache of about 2 GB**: the oldest viewed paintings are removed first.
 - **Three sources**: The Met Open Access API, the Art Institute of Chicago API and Wikimedia Commons (found through Wikidata).
 
 The interface is in Russian.
@@ -69,7 +70,9 @@ Data lives in `%LOCALAPPDATA%\DailyArtDesk`.
 | Error log | `log.txt` in the data folder |
 | Artists to search for | `Artists` in `DailyArt.cs` |
 | Cache size | `Limit` in `DailyArt.cs` |
-| Change interval | `slide` in `DailyArt.cs` |
+| Largest original to download | `MaxFile` in `DailyArt.cs` |
+| Widget change interval | `slide` in `DailyArt.cs` |
+| Slideshow interval | `timer` in `Open()` |
 
 ## Data sources and licensing
 
